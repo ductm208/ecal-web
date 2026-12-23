@@ -200,6 +200,26 @@
     .legend li { display: inline-flex; align-items: center; gap: 0.4rem; }
     .sw { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
 
+    /* Waveform tuning (temporary) */
+    details.tune summary { cursor: pointer; font-weight: 600; list-style: none; display: flex; justify-content: space-between; }
+    details.tune summary::-webkit-details-marker { display: none; }
+    details.tune summary::after { content: "Show"; color: var(--accent); font-size: 0.9rem; font-weight: 600; }
+    details.tune[open] summary::after { content: "Hide"; }
+    .adv { margin-top: 0.9rem; padding-top: 0.9rem; border-top: 1px solid var(--hairline); }
+    .adv h3 { margin: 0 0 0.4rem; font-size: 1rem; font-weight: 600; }
+    .adv h3 .muted { font-weight: 400; }
+    .adv p { font-size: 0.9rem; }
+    .adv p + p { margin-top: 0.4rem; }
+    .tune-row { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: flex-end; margin-top: 0.9rem; }
+    .tune-row label { display: flex; flex-direction: column; gap: 0.3rem; font-size: 0.85rem; color: var(--ink-2); }
+    .tune-row select, .tune-row input {
+      font: inherit; color: var(--ink); background: var(--page); border: 1px solid var(--ring);
+      border-radius: 10px; padding: 0.5rem 0.6rem; min-width: 9rem;
+    }
+    .tune-row input { width: 9rem; }
+    .secondary { padding: 0.55rem 1rem; border-radius: 10px; background: var(--accent); color: #fff; font-weight: 600; }
+    .secondary:disabled { opacity: 0.55; }
+
     /* Battery: one ratio against its full scale */
     .meter { height: 10px; border-radius: 999px; background: color-mix(in srgb, var(--good) 20%, var(--surface)); }
     .meter > i { display: block; height: 100%; min-width: 10px; border-radius: 999px; background: var(--good); }
@@ -312,6 +332,37 @@
       <p>Results show up here.</p>
     </section>
 
+    <details class="card tune">
+      <summary><span>Advanced settings</span></summary>
+      <section class="adv">
+        <h3>Panel waveform <span class="muted">· 7.5" panel</span></h3>
+        <p class="muted">Which of the panel's built-in waveforms a refresh runs. Colder waveforms drive the red harder
+          but take longer: −5 °C and 0 °C take about 33 s, 10 °C to 25 °C about 25 s. The tag redraws after it
+          disconnects; then press Display timing to see the new refresh time.</p>
+        <p class="muted">Not saved: a reset goes back to the built-in 10 °C
+          (<code>EPD_FORCE_TEMP_C</code> in <code>boards/blozi_75.h</code>).</p>
+        <div class="tune-row">
+          <label>Waveform for
+            <select id="tune-temp">
+              <option value="S">Panel's own sensor</option>
+              <option value="-5">−5 °C</option>
+              <option value="0">0 °C</option>
+              <option value="5">5 °C</option>
+              <option value="10" selected>10 °C (built in)</option>
+              <option value="15">15 °C</option>
+              <option value="20">20 °C</option>
+              <option value="25">25 °C</option>
+            </select>
+          </label>
+          <label>Frame rate byte (0x30)
+            <input id="tune-pll" type="number" min="0" max="255" placeholder="default">
+          </label>
+          <button id="tune-apply" class="act secondary" type="button">Apply and redraw</button>
+          <button id="tune-read" class="act link" type="button">Show current</button>
+        </div>
+      </section>
+    </details>
+
     <details class="card log">
       <summary><span>Activity <span id="log-count" class="muted"></span></span></summary>
       <ol id="log"><li class="none">Nothing sent yet.</li></ol>
@@ -327,6 +378,7 @@
     //   C               RC clock       -> "RC<Hz> n<calibrations> x<rejected>"
     //   D               last repaint   -> "R<s> S<s> F<s>" (render, send, panel refresh)
     //   V               battery        -> "V<mV> P<percent> L<1 if low>" (the panel icon's scale)
+    //   W[<t>|S][,<pll>] waveform tuning -> "T<t|S> P<pll|->" (7.5" only, temporary)
     // CC2630 / DA14585 tags reply "Mmm dd yyyy HH:MM:SS" and know only T and ?.
     const UART_SERVICE = "6e400001-b5a3-f393-e0a9-e50e24dcca9e";
     const UART_RX = "6e400002-b5a3-f393-e0a9-e50e24dcca9e";
@@ -564,6 +616,25 @@
         raw(reply));
     }
 
+    function onTune(reply) {
+      const m = /^T(S|-?\d+) P(-|\d+)$/.exec(reply);
+      if (!m) {
+        showResult("warn", "Not accepted", device.name + " replied", raw(reply));
+        return;
+      }
+      const t = m[1] === "S" ? "the panel's own sensor" : m[1].replace("-", "−") + " °C";
+      const pll = m[2] === "-" ? "default" : m[2];
+      showResult("info", "Waveform", "Waveform for " + t,
+        h("div", { class: "stats" }, stat("Temperature", m[1] === "S" ? "Sensor" : m[1].replace("-", "−") + " °C"),
+          stat("Frame rate byte", pll)),
+        h("p", { class: "muted" }, lastTuneWasApply
+          ? "The tag redraws once it disconnects: about 35 s, longer for colder waveforms. "
+            + "Check the red, then press Display timing for F."
+          : "These are the values the next redraw uses."),
+        raw(reply));
+    }
+    let lastTuneWasApply = false;
+
     // The panel icon's scale (BAT_MV_EMPTY / BAT_MV_LOW / BAT_MV_FULL in board_sense.h)
     const BAT_EMPTY_MV = 2559, BAT_LOW_MV = 2700, BAT_FULL_MV = 3300;
     const volts = (mv) => (mv / 1000).toFixed(2) + " V";
@@ -672,6 +743,16 @@
     $("#clock").onclick = (e) => run(e.currentTarget, "C", onClock);
     $("#timing").onclick = (e) => run(e.currentTarget, "D", onTiming);
     $("#battery").onclick = (e) => run(e.currentTarget, "V", onBattery);
+    $("#tune-apply").onclick = (e) => {
+      const pll = $("#tune-pll").value.trim();
+      if (pll !== "" && !(+pll >= 0 && +pll <= 255 && Number.isInteger(+pll))) {
+        showResult("warn", "Check input", "Frame rate byte must be 0 to 255, or empty for the default");
+        return;
+      }
+      lastTuneWasApply = true;
+      run(e.currentTarget, "W" + $("#tune-temp").value + (pll !== "" ? "," + pll : ""), onTune);
+    };
+    $("#tune-read").onclick = (e) => { lastTuneWasApply = false; run(e.currentTarget, "W", onTune); };
     $("#forget").onclick = () => {
       device = null;
       setDevice("", "You'll pick a tag on your next action.");
