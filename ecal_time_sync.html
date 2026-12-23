@@ -1,0 +1,646 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>eCalendar</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --page: #f3f4f6;
+      --surface: #ffffff;
+      --ink: #191919;
+      --ink-2: #666666;
+      --ring: rgba(11, 11, 11, 0.10);
+      --hairline: #e7e7e7;
+      --accent: #1b64be;
+      --accent-soft: #e6f0fc;
+      --tag-red: #d63a3a;
+      --series-1: #257de0;   /* render */
+      --series-2: #f47230;   /* send */
+      --series-3: #00b894;   /* refresh */
+      --good: #0aac23;
+      --warn: #fbb315;
+      --bad: #dc3c3d;
+      --shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 8px 24px rgba(0, 0, 0, 0.05);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        color-scheme: dark;
+        --page: #0b0b0b;
+        --surface: #191919;
+        --ink: #efefef;
+        --ink-2: #9c9c9c;
+        --ring: rgba(255, 255, 255, 0.10);
+        --hairline: #303030;
+        --accent: #2370cd;
+        --accent-soft: #172638;
+        --tag-red: #e05050;
+        --series-1: #338ced;
+        --series-2: #e76624;
+        --series-3: #00a888;
+        --shadow: none;
+      }
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--page);
+      color: var(--ink);
+      font: 16px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+    main { max-width: 34rem; margin: 0 auto; padding: 2rem 1rem 3rem; }
+    h1, h2 { margin: 0; line-height: 1.2; }
+    p { margin: 0; }
+    .muted { color: var(--ink-2); }
+    button { font: inherit; color: inherit; }
+
+    /* Header */
+    header { display: flex; align-items: center; gap: 0.9rem; margin-bottom: 1.25rem; }
+    .logo { width: 52px; height: 52px; flex: none; }
+    .logo .paper { fill: var(--surface); }
+    .logo .band { fill: var(--tag-red); }
+    .logo .edge { fill: none; stroke: var(--ink); stroke-width: 2.5; }
+    .logo .ring { fill: var(--ink); }
+    .logo text { fill: var(--ink); font: 700 17px system-ui, sans-serif; }
+    h1 { font-size: 1.6rem; font-weight: 700; }
+
+    .card {
+      background: var(--surface);
+      border-radius: 18px;
+      box-shadow: 0 0 0 1px var(--ring), var(--shadow);
+      padding: 1.25rem;
+      margin-top: 1rem;
+    }
+
+    /* Tag connection row */
+    .device { display: flex; align-items: center; gap: 0.75rem; padding: 0.85rem 1.25rem; }
+    .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--ink-2); flex: none; }
+    .dot.ok { background: var(--good); }
+    .dot.bad { background: var(--bad); }
+    .dot.busy { background: var(--accent); animation: pulse 1s ease-in-out infinite; }
+    .device-text { flex: 1; min-width: 0; }
+    .device-name { font-weight: 600; }
+    .device-state { font-size: 0.875rem; color: var(--ink-2); }
+    .link {
+      background: none; border: 0; padding: 0.3rem 0.5rem; border-radius: 8px;
+      color: var(--accent); font-size: 0.9rem; font-weight: 600; cursor: pointer;
+    }
+    .link:hover { background: var(--accent-soft); }
+
+    /* This computer's clock + Sync */
+    .now-label { font-size: 0.875rem; color: var(--ink-2); }
+    .now-time {
+      font-size: 3.2rem; font-weight: 650; letter-spacing: -0.02em;
+      font-variant-numeric: tabular-nums; line-height: 1.1; margin-top: 0.15rem;
+    }
+    .now-date { color: var(--ink-2); margin-bottom: 1.1rem; }
+
+    .act { cursor: pointer; border: 0; }
+    .act:disabled { cursor: progress; opacity: 0.55; }
+    .act:focus-visible, .seg:focus-visible, .link:focus-visible, summary:focus-visible {
+      outline: 2px solid var(--accent); outline-offset: 2px;
+    }
+    .primary {
+      width: 100%; display: flex; align-items: center; justify-content: center; gap: 0.6rem;
+      padding: 0.95rem 1rem; border-radius: 14px;
+      background: var(--accent); color: #fff; font-weight: 600; font-size: 1.05rem;
+      transition: filter 0.15s;
+    }
+    .primary:not(:disabled):hover { filter: brightness(1.08); }
+
+    .ico {
+      position: relative; display: inline-grid; place-items: center; flex: none;
+      width: 36px; height: 36px; border-radius: 50%;
+      background: var(--accent-soft); color: var(--accent);
+    }
+    .primary .ico { width: 24px; height: 24px; background: none; color: #fff; }
+    .ico svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2;
+               stroke-linecap: round; stroke-linejoin: round; }
+    .act.working .ico::after {
+      content: ""; position: absolute; inset: -3px; border-radius: 50%;
+      border: 2px solid transparent; border-top-color: currentColor;
+      animation: spin 0.8s linear infinite;
+    }
+
+    /* The three check tools */
+    .tools { display: grid; grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr)); gap: 0.75rem; margin-top: 1rem; }
+    .tool {
+      display: flex; flex-direction: column; align-items: flex-start; gap: 0.5rem;
+      text-align: left; padding: 1rem; border-radius: 16px;
+      background: var(--surface); box-shadow: 0 0 0 1px var(--ring), var(--shadow);
+      transition: box-shadow 0.15s, transform 0.15s;
+    }
+    .tool:not(:disabled):hover { box-shadow: 0 0 0 2px var(--accent), var(--shadow); transform: translateY(-1px); }
+    .tool-text { display: flex; flex-direction: column; gap: 0.2rem; }
+    .tool-title { font-weight: 600; }
+    @media (max-width: 32rem) {          /* phones: one full-width row per check */
+      .tools { grid-template-columns: 1fr; gap: 0.6rem; }
+      .tool { flex-direction: row; align-items: center; gap: 0.85rem; padding: 0.8rem 1rem; }
+    }
+    .tool-hint { font-size: 0.85rem; color: var(--ink-2); line-height: 1.3; }
+
+    /* Result */
+    .result { min-height: 5rem; }
+    .result.empty { display: grid; place-items: center; color: var(--ink-2); text-align: center; }
+    .result-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: 0.6rem; }
+    .result-head time { font-size: 0.85rem; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+    .result h2 { font-size: 1.15rem; font-weight: 650; }
+    #result > * + * { margin-top: 0.75rem; }      /* id: beats the components' own margin: 0 */
+    #result > .result-head + h2 { margin-top: 0; }
+    #result > .segwrap { margin-top: 1rem; }
+    #result > .legend { margin-top: 0.6rem; }
+
+    .badge {
+      display: inline-flex; align-items: center; gap: 0.4rem;
+      padding: 0.2rem 0.7rem 0.2rem 0.3rem; border-radius: 999px;
+      background: var(--page); font-size: 0.85rem; font-weight: 600;
+    }
+    .badge svg { width: 18px; height: 18px; display: block; }
+    .badge .disc { fill: var(--accent); }
+    .badge.good .disc { fill: var(--good); }
+    .badge.warn .disc { fill: var(--warn); }
+    .badge.bad .disc { fill: var(--bad); }
+    .badge .glyph { fill: none; stroke: #fff; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+    .badge.warn .glyph { stroke: #0b0b0b; }
+
+    .hero { font-size: 3rem; font-weight: 650; letter-spacing: -0.02em; line-height: 1.05; }
+    .hero small { font-size: 1.1rem; font-weight: 500; color: var(--ink-2); letter-spacing: 0; margin-left: 0.4rem; }
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(6.4rem, 1fr)); gap: 0.6rem; }
+    .stat { background: var(--page); border-radius: 12px; padding: 0.6rem 0.8rem; }
+    .stat-label { font-size: 0.8rem; color: var(--ink-2); }
+    .stat-value { font-size: 1.25rem; font-weight: 600; white-space: nowrap; }
+    .raw { font-size: 0.85rem; color: var(--ink-2); }
+    code {
+      font: 0.85rem ui-monospace, SFMono-Regular, Menlo, monospace;
+      background: var(--page); padding: 0.1rem 0.4rem; border-radius: 6px; color: var(--ink);
+    }
+    ul.tips { margin: 0; padding-left: 1.2rem; color: var(--ink-2); }
+    ul.tips li + li { margin-top: 0.25rem; }
+
+    /* Repaint timing: one whole split into its parts */
+    .segwrap { position: relative; }
+    .segbar { display: flex; gap: 2px; height: 28px; }
+    .seg {
+      flex: 1 1 0; min-width: 4px; border-radius: 4px; color: #fff;
+      display: flex; align-items: center; padding-left: 8px;
+      font-size: 0.8rem; font-weight: 600; white-space: nowrap; cursor: default;
+    }
+    .s1 { background: var(--series-1); }
+    .s2 { background: var(--series-2); }
+    .s3 { background: var(--series-3); }
+    .tip {
+      position: absolute; bottom: calc(100% + 8px); transform: translateX(-50%);
+      background: var(--ink); color: var(--surface); font-size: 0.8rem; font-weight: 500;
+      padding: 0.3rem 0.6rem; border-radius: 8px; white-space: nowrap; pointer-events: none;
+    }
+    .legend { display: flex; flex-wrap: wrap; gap: 0.4rem 1.1rem; margin: 0; padding: 0; list-style: none;
+              font-size: 0.875rem; color: var(--ink-2); }
+    .legend li { display: inline-flex; align-items: center; gap: 0.4rem; }
+    .sw { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+    details.table-view summary { cursor: pointer; font-size: 0.875rem; color: var(--accent); font-weight: 600; }
+    table { width: 100%; border-collapse: collapse; margin-top: 0.5rem; font-size: 0.9rem; }
+    th, td { padding: 0.35rem 0; border-bottom: 1px solid var(--hairline); text-align: left; }
+    th { font-weight: 600; color: var(--ink-2); font-size: 0.8rem; }
+    td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+    tr.total td { font-weight: 600; border-bottom: 0; }
+
+    /* Activity */
+    details.log { padding: 0; }
+    details.log summary {
+      cursor: pointer; padding: 0.9rem 1.25rem; font-weight: 600; list-style: none;
+      display: flex; justify-content: space-between;
+    }
+    details.log summary::-webkit-details-marker { display: none; }
+    details.log summary::after { content: "Show"; color: var(--accent); font-size: 0.9rem; }
+    details.log[open] summary::after { content: "Hide"; }
+    details.log ol {
+      list-style: none; margin: 0; padding: 0 1.25rem 1rem;
+      font: 0.8rem/1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    details.log li { display: flex; gap: 0.6rem; border-top: 1px solid var(--hairline); padding: 0.25rem 0; }
+    details.log li time { color: var(--ink-2); flex: none; }
+    details.log li.err span { color: var(--bad); }
+    details.log .none { color: var(--ink-2); border: 0; }
+
+    .notice { border-left: 4px solid var(--bad); }
+    footer { margin-top: 1.5rem; font-size: 0.8rem; color: var(--ink-2); text-align: center; }
+
+    @keyframes pulse { 50% { opacity: 0.35; } }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) {
+      .dot.busy, .act.working .ico::after { animation-duration: 3s; }
+      .tool, .primary { transition: none; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <svg class="logo" viewBox="0 0 48 48" aria-hidden="true">
+        <rect class="paper" x="4" y="7" width="40" height="37" rx="8"/>
+        <path class="band" d="M4 18v-3a8 8 0 0 1 8-8h24a8 8 0 0 1 8 8v3z"/>
+        <rect class="edge" x="4" y="7" width="40" height="37" rx="8"/>
+        <rect class="ring" x="13.5" y="2.5" width="3.5" height="9" rx="1.75"/>
+        <rect class="ring" x="31" y="2.5" width="3.5" height="9" rx="1.75"/>
+        <text id="logo-day" x="24" y="37.5" text-anchor="middle">1</text>
+      </svg>
+      <div>
+        <h1>eCalendar</h1>
+        <p class="muted">Set and check your e-paper calendar over Bluetooth.</p>
+      </div>
+    </header>
+
+    <section id="no-bluetooth" class="card notice" hidden>
+      <h2>This browser can't use Bluetooth</h2>
+      <p class="muted" style="margin-top:0.4rem">Open this page in Chrome or Edge on a computer or an Android phone.
+        Safari and iPhone browsers don't support Web Bluetooth.</p>
+    </section>
+
+    <section class="card device" aria-live="polite">
+      <span id="device-dot" class="dot"></span>
+      <div class="device-text">
+        <div id="device-name" class="device-name">No tag chosen</div>
+        <div id="device-state" class="device-state">You'll pick an <code>eCal_###</code> tag on your first action.</div>
+      </div>
+      <button id="forget" class="link" type="button" hidden>Change tag</button>
+    </section>
+
+    <section class="card">
+      <div class="now-label">This computer</div>
+      <div id="now-time" class="now-time">--:--:--</div>
+      <div id="now-date" class="now-date">&nbsp;</div>
+      <button id="sync" class="act primary" type="button">
+        <span class="ico"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.3-4.9L4 8"/><path d="M4 3v5h5"/><path d="M4 13a8 8 0 0 0 14.3 4.9L20 16"/><path d="M20 21v-5h-5"/></svg></span>
+        Sync time to tag
+      </button>
+    </section>
+
+    <div class="tools">
+      <button id="read" class="act tool" type="button">
+        <span class="ico"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span>
+        <span class="tool-text"><span class="tool-title">Read time</span>
+          <span class="tool-hint">How far the tag is from this computer</span></span>
+      </button>
+      <button id="clock" class="act tool" type="button">
+        <span class="ico"><svg viewBox="0 0 24 24"><path d="M3 12h3.5l2.5-6 4 12 2.5-6H21"/></svg></span>
+        <span class="tool-text"><span class="tool-title">Clock info</span>
+          <span class="tool-hint">32 kHz RC clock and its calibration</span></span>
+      </button>
+      <button id="timing" class="act tool" type="button">
+        <span class="ico"><svg viewBox="0 0 24 24"><circle cx="12" cy="13.5" r="7.5"/><path d="M12 10v3.5l2.5 2"/><path d="M9.5 3h5"/><path d="M12 3v3"/></svg></span>
+        <span class="tool-text"><span class="tool-title">Display timing</span>
+          <span class="tool-hint">Where the last repaint's time went</span></span>
+      </button>
+    </div>
+
+    <section id="result" class="card result empty" aria-live="polite">
+      <p>Results show up here.</p>
+    </section>
+
+    <details class="card log">
+      <summary><span>Activity <span id="log-count" class="muted"></span></span></summary>
+      <ol id="log"><li class="none">Nothing sent yet.</li></ol>
+    </details>
+
+    <footer>Sync and Read work with every eCal tag. Clock info and Display timing need the TLSR8359 firmware.</footer>
+  </main>
+
+  <script>
+    // eCalendar tags over the Nordic UART service. One command per connection.
+    //   T<local epoch>  set time       -> "YYYY-MM-DD HH:MM:SS" ("ERR" for a bad value)
+    //   ?               read time      -> "YYYY-MM-DD HH:MM:SS"
+    //   C               RC clock       -> "RC<Hz> n<calibrations> x<rejected>"
+    //   D               last repaint   -> "R<s> S<s> F<s>" (render, send, panel refresh)
+    // CC2630 / DA14585 tags reply "Mmm dd yyyy HH:MM:SS" and know only T and ?.
+    const UART_SERVICE = "6e400001-b5a3-f393-e0a9-e50e24dcca9e";
+    const UART_RX = "6e400002-b5a3-f393-e0a9-e50e24dcca9e";
+    const UART_TX = "6e400003-b5a3-f393-e0a9-e50e24dcca9e";
+    const MONTHS = "JanFebMarAprMayJunJulAugSepOctNovDec";
+    const $ = (sel) => document.querySelector(sel);
+    let device = null;            // chosen once, reused by later clicks
+    let busy = false;
+    let logCount = 0;
+    let sent = "";               // the command line last written, for the log
+
+    // ---------- small helpers ----------
+    function h(tag, props, ...kids) {
+      const el = document.createElement(tag);
+      for (const [k, v] of Object.entries(props || {})) {
+        if (k === "class") el.className = v;
+        else if (k === "style") el.style.cssText = v;
+        else el.setAttribute(k, v);
+      }
+      for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid);
+      return el;
+    }
+    const pad = (n) => String(n).padStart(2, "0");
+    const hms = (d) => pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds());
+    const sec = (v) => v.toFixed(1) + " s";
+
+    function duration(a) {               // whole seconds -> "42 s", "3 min 5 s", "2 h 10 min"
+      if (a < 60) return a + " s";
+      if (a < 3600) return Math.floor(a / 60) + " min " + (a % 60) + " s";
+      return Math.floor(a / 3600) + " h " + Math.floor((a % 3600) / 60) + " min";
+    }
+
+    function localEpochSeconds() {
+      const now = new Date();
+      return Math.floor(now.getTime() / 1000) - now.getTimezoneOffset() * 60;
+    }
+
+    // Device local time -> Date, or null.
+    // "YYYY-MM-DD HH:MM:SS" (TLSR8359) or "Mmm dd yyyy HH:MM:SS" (CC2630 / DA14585).
+    function parseDeviceTime(s) {
+      let m = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})$/.exec(s);
+      if (m) return new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]);
+      m = /^([A-Z][a-z]{2}) +(\d{1,2}) (\d{4}) (\d{2}):(\d{2}):(\d{2})$/.exec(s);
+      const month = m ? MONTHS.indexOf(m[1]) / 3 : -1;
+      if (!m || month < 0) return null;
+      return new Date(+m[3], month, +m[2], +m[4], +m[5], +m[6]);
+    }
+
+    // ---------- this computer's clock ----------
+    function tick() {
+      const now = new Date();
+      $("#now-time").textContent = hms(now);
+      $("#now-date").textContent = now.toLocaleDateString(undefined,
+        { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+      $("#logo-day").textContent = now.getDate();
+      setTimeout(tick, 1005 - now.getMilliseconds());
+    }
+
+    // ---------- tag state, activity log ----------
+    function setDevice(state, text) {
+      $("#device-dot").className = "dot " + state;          // "", busy, ok, bad
+      $("#device-name").textContent = device ? device.name : "No tag chosen";
+      $("#device-state").textContent = text;
+      $("#forget").hidden = !device || busy;
+    }
+
+    function log(line, reply, ok) {
+      const list = $("#log");
+      if (!logCount) list.replaceChildren();
+      list.prepend(h("li", { class: ok ? "" : "err" },
+        h("time", {}, hms(new Date())), h("span", {}, line + "  →  " + reply)));
+      while (list.children.length > 40) list.lastChild.remove();
+      $("#log-count").textContent = "(" + ++logCount + ")";
+    }
+
+    // Connect (choosing the tag on first use), send one command line, return the reply.
+    // line may be a function: it's called right before the write, so the time sent
+    // isn't stale after a slow chooser or connection.
+    async function command(line) {
+      if (!device) {
+        setDevice("busy", "Pick your tag in the browser's list…");
+        device = await navigator.bluetooth.requestDevice({
+          filters: [{ namePrefix: "eCal_" }],
+          optionalServices: [UART_SERVICE]
+        });
+      }
+      setDevice("busy", "Connecting…");
+      const server = await device.gatt.connect();
+      let timer;
+      try {
+        const service = await server.getPrimaryService(UART_SERVICE);
+        const rx = await service.getCharacteristic(UART_RX);
+        const tx = await service.getCharacteristic(UART_TX);
+        const reply = new Promise((resolve, reject) => {
+          tx.addEventListener("characteristicvaluechanged", (event) => {
+            resolve(new TextDecoder().decode(event.target.value).trim());
+          }, { once: true });
+          timer = setTimeout(() => reject(new Error("No reply from " + device.name)), 3000);
+        });
+        reply.catch(() => {});        // handled by the await below
+        setDevice("busy", "Waiting for the reply…");
+        await tx.startNotifications();
+        sent = typeof line === "function" ? line() : line;
+        await rx.writeValue(new TextEncoder().encode(sent + "\n"));
+        const text = await reply;
+        log(sent, text, true);
+        return text;
+      } finally {
+        clearTimeout(timer);
+        device.gatt.disconnect();
+      }
+    }
+
+    async function run(button, line, action) {
+      if (busy) return;
+      busy = true;
+      document.querySelectorAll(".act").forEach((b) => { b.disabled = true; });
+      button.classList.add("working");
+      sent = "";
+      try {
+        const reply = await command(line);
+        action(reply);
+        setDevice("ok", "Last reply at " + hms(new Date()));
+      } catch (error) {
+        const cancelled = error.name === "NotFoundError" && /cancel/i.test(error.message);
+        if (error.name === "NotFoundError") device = null;   // chooser cancelled, or not an eCal
+        if (cancelled) {
+          setDevice("", "No tag picked. Try again when the tag is near.");
+        } else {
+          setDevice("bad", "Couldn't talk to the tag");
+          log(sent || (typeof line === "function" ? "T" : line), error.message, false);
+          showError(error);
+        }
+      } finally {
+        busy = false;
+        document.querySelectorAll(".act").forEach((b) => { b.disabled = !navigator.bluetooth; });
+        button.classList.remove("working");
+        $("#forget").hidden = !device;
+      }
+    }
+
+    // ---------- result card ----------
+    const GLYPH = {
+      good: "M5.2 9.2l2.4 2.4 5-5.2",
+      warn: "M9 5v5M9 13.2v.1",
+      bad: "M6.2 6.2l5.6 5.6M11.8 6.2l-5.6 5.6",
+      info: "M9 8.2v5M9 5.3v.1"
+    };
+    function badge(kind, text) {
+      const span = h("span", { class: "badge " + kind });
+      span.innerHTML = '<svg viewBox="0 0 18 18" aria-hidden="true"><circle class="disc" cx="9" cy="9" r="8"/>'
+        + '<path class="glyph" d="' + GLYPH[kind] + '"/></svg>';
+      span.append(text);
+      return span;
+    }
+
+    function showResult(kind, label, title, ...body) {
+      const card = $("#result");
+      card.classList.remove("empty");
+      card.replaceChildren(
+        h("div", { class: "result-head" }, badge(kind, label), h("time", {}, hms(new Date()))),
+        h("h2", {}, title),
+        ...body);
+    }
+
+    const raw = (reply) => h("p", { class: "raw" }, "Tag replied ", h("code", {}, reply));
+    const stat = (label, value) => h("div", { class: "stat" },
+      h("div", { class: "stat-label" }, label), h("div", { class: "stat-value" }, value));
+
+    function showError(error) {
+      showResult("bad", "No answer", error.message,
+        h("ul", { class: "tips" },
+          h("li", {}, "Bring the tag closer. Bluetooth from these tags reaches a few metres."),
+          h("li", {}, "While the tag repaints (about 30 s) it can't answer. Wait, then try again."),
+          h("li", {}, "Clock info and Display timing need the TLSR8359 firmware.")));
+    }
+
+    // ---------- actions ----------
+    function onSync(reply) {
+      const t = parseDeviceTime(reply);
+      if (!t) {
+        showResult("bad", "Not accepted", device.name + " didn't take the time", raw(reply));
+        return;
+      }
+      showResult("good", "Time set", device.name + " now runs on this computer's time",
+        h("div", { class: "hero" }, hms(t),
+          h("small", {}, t.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }))),
+        h("p", { class: "muted" }, "The tag repaints after it disconnects. That takes about 30 s."),
+        raw(reply));
+    }
+
+    function onRead(reply) {
+      const t = parseDeviceTime(reply);
+      if (!t) {
+        showResult("warn", "Unknown reply", device.name + " replied", raw(reply));
+        return;
+      }
+      const diff = Math.round((t.getTime() - Date.now()) / 1000);
+      const a = Math.abs(diff);
+      const kind = a <= 2 ? "good" : a <= 60 ? "warn" : "bad";
+      const label = a <= 2 ? "In sync" : a <= 60 ? "Drifting" : "Out of sync";
+      const text = a === 0 ? "Same second as this computer."
+        : device.name + " is " + duration(a) + (diff > 0 ? " ahead." : " behind.");
+      showResult(kind, label, "Tag time compared with this computer",
+        h("div", { class: "hero" }, (diff > 0 ? "+" : diff < 0 ? "−" : "") + duration(a)),
+        h("p", { class: "muted" }, text + (kind === "good"
+          ? " A Bluetooth round trip can add a second either way."
+          : " Press Sync time to correct it.")),
+        h("div", { class: "stats" }, stat("Tag", hms(t)), stat("This computer", hms(new Date()))),
+        raw(reply));
+    }
+
+    function onClock(reply) {
+      const m = /^RC(\d+) n(\d+) x(\d+)$/.exec(reply);
+      if (!m) {
+        showResult("warn", "Unknown reply", device.name + " replied", raw(reply));
+        return;
+      }
+      const [hz, n, x] = [+m[1], +m[2], +m[3]];
+      const off = (hz / 32000 - 1) * 100;
+      const kind = n === 0 ? "info" : x > 0 ? "warn" : "good";
+      const label = n === 0 ? "Waiting" : x > 0 ? "Some rejected" : "Calibrating";
+      const text = n === 0
+        ? "No calibration accepted yet. The tag measures its RC clock every 5 minutes."
+        : x > 0
+          ? x + (x === 1 ? " measurement" : " measurements")
+            + " fell outside ±25 % of 32 kHz and were ignored. The rest keep the time."
+          : "The tag measures its 32 kHz RC clock against the crystal every 5 minutes and corrects the time with it.";
+      showResult(kind, label, "Internal 32 kHz clock",
+        h("div", { class: "stats" },
+          stat("Measured", hz ? hz.toLocaleString() + " Hz" : "Not yet"),
+          stat("From 32 kHz", hz ? (off > 0 ? "+" : off < 0 ? "−" : "") + Math.abs(off).toFixed(2) + " %" : "–"),
+          stat("Kept / rejected", n.toLocaleString() + " / " + x.toLocaleString())),
+        h("p", { class: "muted" }, text),
+        raw(reply));
+    }
+
+    const PARTS = [
+      { name: "Render picture", cls: "s1",
+        hint: "Drawing the picture takes the most time. A faster CPU clock, or drawing it once instead of twice, would help." },
+      { name: "Send to panel", cls: "s2",
+        hint: "Sending to the panel takes the most time. A faster SPI routine would help." },
+      { name: "Panel refresh", cls: "s3",
+        hint: "The panel's own refresh takes the most time. That depends on the panel and the room temperature, not the firmware." }
+    ];
+
+    function onTiming(reply) {
+      const m = /^R([\d.]+) S([\d.]+) F([\d.]+)$/.exec(reply);
+      if (!m) {
+        showResult("warn", "Unknown reply", device.name + " replied", raw(reply));
+        return;
+      }
+      const vals = [+m[1], +m[2], +m[3]];
+      const total = vals[0] + vals[1] + vals[2];
+      if (total === 0) {
+        showResult("info", "No repaint yet", "Nothing measured yet",
+          h("p", { class: "muted" }, device.name + " hasn't finished a full repaint since it powered up."),
+          raw(reply));
+        return;
+      }
+      const parts = PARTS.map((p, i) => ({ ...p, v: vals[i], share: Math.round(vals[i] / total * 100) }));
+      const biggest = parts.reduce((a, b) => (b.v > a.v ? b : a));
+
+      const tip = h("div", { class: "tip", role: "tooltip", hidden: "" });
+      const bar = h("div", { class: "segbar", role: "group",
+        "aria-label": "Last repaint, " + sec(total) + ": "
+          + parts.map((p) => p.name + " " + sec(p.v)).join(", ") });
+      const wrap = h("div", { class: "segwrap" }, tip, bar);
+      for (const p of parts) {
+        if (p.v <= 0) continue;                       // a part at zero draws nothing
+        const seg = h("div", { class: "seg " + p.cls, tabindex: "0", style: "flex-grow:" + p.v,
+          "aria-label": p.name + ", " + sec(p.v) + ", " + p.share + " %" }, h("span", {}, sec(p.v)));
+        const show = () => {
+          tip.textContent = p.name + " · " + sec(p.v) + " · " + p.share + " %";
+          tip.hidden = false;
+          const half = tip.offsetWidth / 2;
+          const x = seg.offsetLeft + seg.offsetWidth / 2;
+          tip.style.left = Math.min(Math.max(x, half), bar.clientWidth - half) + "px";
+        };
+        const hide = () => { tip.hidden = true; };
+        seg.addEventListener("pointerenter", show);
+        seg.addEventListener("focus", show);
+        seg.addEventListener("pointerleave", hide);
+        seg.addEventListener("blur", hide);
+        bar.append(seg);
+      }
+
+      showResult("info", "Last repaint", "Where the repaint time went",
+        h("div", { class: "hero" }, sec(total), h("small", {}, "in total")),
+        wrap,
+        h("ul", { class: "legend" }, parts.map((p) => h("li", {}, h("i", { class: "sw " + p.cls }), p.name))),
+        h("p", { class: "muted" }, biggest.hint + " LED blinks aren't counted."),
+        h("details", { class: "table-view" }, h("summary", {}, "Show as table"),
+          h("table", {},
+            h("tr", {}, h("th", {}, "Part"), h("th", { class: "num" }, "Seconds"), h("th", { class: "num" }, "Share")),
+            parts.map((p) => h("tr", {}, h("td", {}, p.name),
+              h("td", { class: "num" }, p.v.toFixed(1)), h("td", { class: "num" }, p.share + " %"))),
+            h("tr", { class: "total" }, h("td", {}, "Total"),
+              h("td", { class: "num" }, total.toFixed(1)), h("td", { class: "num" }, "100 %")))),
+        raw(reply));
+      fitLabels();
+    }
+
+    // A value is printed inside its block only where it fits.
+    function fitLabels() {
+      document.querySelectorAll(".seg").forEach((seg) => {
+        const label = seg.firstChild;
+        label.hidden = false;
+        label.hidden = label.offsetWidth + 14 > seg.clientWidth;
+      });
+    }
+
+    // ---------- wiring ----------
+    $("#sync").onclick = (e) => run(e.currentTarget, () => "T" + localEpochSeconds(), onSync);
+    $("#read").onclick = (e) => run(e.currentTarget, "?", onRead);
+    $("#clock").onclick = (e) => run(e.currentTarget, "C", onClock);
+    $("#timing").onclick = (e) => run(e.currentTarget, "D", onTiming);
+    $("#forget").onclick = () => {
+      device = null;
+      setDevice("", "You'll pick a tag on your next action.");
+    };
+    window.addEventListener("resize", fitLabels);
+
+    if (!navigator.bluetooth) {
+      $("#no-bluetooth").hidden = false;
+      document.querySelectorAll(".act").forEach((b) => { b.disabled = true; });
+    }
+    tick();
+  </script>
+</body>
+</html>
