@@ -125,7 +125,7 @@
     }
 
     /* The three check tools */
-    .tools { display: grid; grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr)); gap: 0.75rem; margin-top: 1rem; }
+    .tools { display: grid; grid-template-columns: repeat(2, 1fr); gap: 0.75rem; margin-top: 1rem; }
     .tool {
       display: flex; flex-direction: column; align-items: flex-start; gap: 0.5rem;
       text-align: left; padding: 1rem; border-radius: 16px;
@@ -199,6 +199,14 @@
               font-size: 0.875rem; color: var(--ink-2); }
     .legend li { display: inline-flex; align-items: center; gap: 0.4rem; }
     .sw { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+
+    /* Battery: one ratio against its full scale */
+    .meter { height: 10px; border-radius: 999px; background: color-mix(in srgb, var(--good) 20%, var(--surface)); }
+    .meter > i { display: block; height: 100%; min-width: 10px; border-radius: 999px; background: var(--good); }
+    .meter.low { background: color-mix(in srgb, var(--bad) 20%, var(--surface)); }
+    .meter.low > i { background: var(--bad); }
+    .meter-scale { display: flex; justify-content: space-between; margin-top: 0.35rem;
+                   font-size: 0.8rem; color: var(--ink-2); font-variant-numeric: tabular-nums; }
     details.table-view summary { cursor: pointer; font-size: 0.875rem; color: var(--accent); font-weight: 600; }
     table { width: 100%; border-collapse: collapse; margin-top: 0.5rem; font-size: 0.9rem; }
     th, td { padding: 0.35rem 0; border-bottom: 1px solid var(--hairline); text-align: left; }
@@ -293,6 +301,11 @@
         <span class="tool-text"><span class="tool-title">Display timing</span>
           <span class="tool-hint">Where the last repaint's time went</span></span>
       </button>
+      <button id="battery" class="act tool" type="button">
+        <span class="ico"><svg viewBox="0 0 24 24"><rect x="2.5" y="7" width="17" height="10" rx="2"/><path d="M21.5 10.5v3"/><path d="M6.5 10.5v3"/><path d="M10 10.5v3"/></svg></span>
+        <span class="tool-text"><span class="tool-title">Battery</span>
+          <span class="tool-hint">Voltage and charge left, measured now</span></span>
+      </button>
     </div>
 
     <section id="result" class="card result empty" aria-live="polite">
@@ -304,7 +317,7 @@
       <ol id="log"><li class="none">Nothing sent yet.</li></ol>
     </details>
 
-    <footer>Sync and Read work with every eCal tag. Clock info and Display timing need the TLSR8359 firmware.</footer>
+    <footer>Sync and Read work with every eCal tag. Clock info, Display timing and Battery need the TLSR8359 firmware.</footer>
   </main>
 
   <script>
@@ -313,6 +326,7 @@
     //   ?               read time      -> "YYYY-MM-DD HH:MM:SS"
     //   C               RC clock       -> "RC<Hz> n<calibrations> x<rejected>"
     //   D               last repaint   -> "R<s> S<s> F<s>" (render, send, panel refresh)
+    //   V               battery        -> "V<mV> P<percent> L<1 if low>" (the panel icon's scale)
     // CC2630 / DA14585 tags reply "Mmm dd yyyy HH:MM:SS" and know only T and ?.
     const UART_SERVICE = "6e400001-b5a3-f393-e0a9-e50e24dcca9e";
     const UART_RX = "6e400002-b5a3-f393-e0a9-e50e24dcca9e";
@@ -487,7 +501,7 @@
         h("ul", { class: "tips" },
           h("li", {}, "Bring the tag closer. Bluetooth from these tags reaches a few metres."),
           h("li", {}, "While the tag repaints (about 30 s) it can't answer. Wait, then try again."),
-          h("li", {}, "Clock info and Display timing need the TLSR8359 firmware.")));
+          h("li", {}, "Clock info, Display timing and Battery need the TLSR8359 firmware.")));
     }
 
     // ---------- actions ----------
@@ -547,6 +561,33 @@
           stat("From 32 kHz", hz ? (off > 0 ? "+" : off < 0 ? "−" : "") + Math.abs(off).toFixed(2) + " %" : "–"),
           stat("Kept / rejected", n.toLocaleString() + " / " + x.toLocaleString())),
         h("p", { class: "muted" }, text),
+        raw(reply));
+    }
+
+    // The panel icon's scale (BAT_MV_EMPTY / BAT_MV_LOW / BAT_MV_FULL in board_sense.h)
+    const BAT_EMPTY_MV = 2559, BAT_LOW_MV = 2700, BAT_FULL_MV = 3300;
+    const volts = (mv) => (mv / 1000).toFixed(2) + " V";
+
+    function onBattery(reply) {
+      const m = /^V(\d+) P(\d+) L([01])$/.exec(reply);
+      if (!m) {
+        showResult("warn", "Unknown reply", device.name + " replied", raw(reply));
+        return;
+      }
+      const mv = +m[1], pct = Math.min(100, +m[2]), low = m[3] === "1";
+      showResult(low ? "bad" : "good", low ? "Low" : pct >= 50 ? "Good" : "OK", "Battery",
+        h("div", { class: "hero" }, volts(mv), h("small", {}, pct + " % left")),
+        h("div", {},
+          h("div", { class: "meter" + (low ? " low" : ""), role: "meter", "aria-label": "Charge left",
+                     "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(pct) },
+            h("i", { style: "width:" + pct + "%" })),
+          h("div", { class: "meter-scale" },
+            h("span", {}, "Empty " + volts(BAT_EMPTY_MV)), h("span", {}, "Full " + volts(BAT_FULL_MV)))),
+        h("p", { class: "muted" }, low
+          ? "Below " + volts(BAT_LOW_MV) + " the panel draws its battery icon red. Replace the batteries soon."
+          : "Measured just now, while the radio is on, so a little below the resting voltage. "
+            + "The percentage uses the same scale as the panel's battery icon, which turns red below "
+            + volts(BAT_LOW_MV) + "."),
         raw(reply));
     }
 
@@ -630,6 +671,7 @@
     $("#read").onclick = (e) => run(e.currentTarget, "?", onRead);
     $("#clock").onclick = (e) => run(e.currentTarget, "C", onClock);
     $("#timing").onclick = (e) => run(e.currentTarget, "D", onTiming);
+    $("#battery").onclick = (e) => run(e.currentTarget, "V", onBattery);
     $("#forget").onclick = () => {
       device = null;
       setDevice("", "You'll pick a tag on your next action.");
