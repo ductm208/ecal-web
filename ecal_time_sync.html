@@ -217,6 +217,12 @@
       border-radius: 10px; padding: 0.5rem 0.6rem; min-width: 9rem;
     }
     .tune-row input { width: 9rem; }
+    .tune-row label.file { flex: 1 1 14rem; }
+    .tune-row input[type=file] { width: 100%; min-width: 0; padding: 0.4rem; }
+    .fw-info { margin-top: 0.75rem; font-size: 0.9rem; display: flex; gap: 0.5rem; align-items: flex-start; }
+    .fw-info .badge { flex: none; }
+    .progress-text { display: flex; justify-content: space-between; margin-top: 0.35rem;
+                     font-size: 0.8rem; color: var(--ink-2); font-variant-numeric: tabular-nums; }
     .secondary { padding: 0.55rem 1rem; border-radius: 10px; background: var(--accent); color: #fff; font-weight: 600; }
     .secondary:disabled { opacity: 0.55; }
 
@@ -361,6 +367,23 @@
           <button id="tune-read" class="act link" type="button">Show current</button>
         </div>
       </section>
+      <section class="adv">
+        <h3>Firmware update <span class="muted">· over Bluetooth</span></h3>
+        <p class="muted">Choose <code>eCal.bin</code> from <code>build/ecal/&lt;board&gt;/</code>. The page checks that the
+          file was built for this tag's board, then sends it, which takes about a minute. The tag keeps its old firmware
+          until the new one has arrived complete and passed its check. Then it restarts, repaints the calendar,
+          and needs Sync time again.</p>
+        <p class="muted">A tag running firmware from before this feature can't take updates yet: flash it once with
+          the programmer.</p>
+        <div class="tune-row">
+          <label class="file">Firmware file
+            <input id="fw-file" type="file" accept=".bin,application/octet-stream">
+          </label>
+          <button id="fw-start" class="act secondary" type="button" disabled>Update firmware</button>
+          <button id="fw-read" class="act link" type="button">Show tag's firmware</button>
+        </div>
+        <p id="fw-info" class="fw-info" hidden></p>
+      </section>
     </details>
 
     <details class="card log">
@@ -379,10 +402,14 @@
     //   D               last repaint   -> "R<s> S<s> F<s>" (render, send, panel refresh)
     //   V               battery        -> "V<mV> P<percent> L<1 if low>" (the panel icon's scale)
     //   W[<t>|S][,<pll>] waveform tuning -> "T<t|S> P<pll|->" (7.5" only, temporary)
+    //   I               firmware       -> "<board> MMDD HHMM" (board and build time)
+    // Firmware update goes over the Telink OTA service (the SDK's OTA server), see updateFirmware().
     // CC2630 / DA14585 tags reply "Mmm dd yyyy HH:MM:SS" and know only T and ?.
     const UART_SERVICE = "6e400001-b5a3-f393-e0a9-e50e24dcca9e";
     const UART_RX = "6e400002-b5a3-f393-e0a9-e50e24dcca9e";
     const UART_TX = "6e400003-b5a3-f393-e0a9-e50e24dcca9e";
+    const OTA_SERVICE = "00010203-0405-0607-0809-0a0b0c0d1912";
+    const OTA_DATA = "00010203-0405-0607-0809-0a0b0c0d2b12";
     const MONTHS = "JanFebMarAprMayJunJulAugSepOctNovDec";
     const $ = (sel) => document.querySelector(sel);
     let device = null;            // chosen once, reused by later clicks
@@ -454,32 +481,30 @@
       $("#log-count").textContent = "(" + ++logCount + ")";
     }
 
-    // Connect (choosing the tag on first use), send one command line, return the reply.
+    async function chooseDevice() {
+      if (device) return;
+      setDevice("busy", "Pick your tag in the browser's list…");
+      device = await navigator.bluetooth.requestDevice({
+        filters: [{ namePrefix: "eCal_" }],
+        optionalServices: [UART_SERVICE, OTA_SERVICE]
+      });
+    }
+
+    // Send one command line on an open connection and return the reply.
     // line may be a function: it's called right before the write, so the time sent
     // isn't stale after a slow chooser or connection.
-    async function command(line) {
-      if (!device) {
-        setDevice("busy", "Pick your tag in the browser's list…");
-        device = await navigator.bluetooth.requestDevice({
-          filters: [{ namePrefix: "eCal_" }],
-          optionalServices: [UART_SERVICE]
-        });
-      }
-      setDevice("busy", "Connecting…");
-      const server = await device.gatt.connect();
-      let timer;
+    async function ask(server, line) {
+      const service = await server.getPrimaryService(UART_SERVICE);
+      const rx = await service.getCharacteristic(UART_RX);
+      const tx = await service.getCharacteristic(UART_TX);
+      let timer, onValue;
+      const reply = new Promise((resolve, reject) => {
+        onValue = (event) => resolve(new TextDecoder().decode(event.target.value).trim());
+        tx.addEventListener("characteristicvaluechanged", onValue);
+        timer = setTimeout(() => reject(new Error("No reply from " + device.name)), 3000);
+      });
+      reply.catch(() => {});        // handled by the await below
       try {
-        const service = await server.getPrimaryService(UART_SERVICE);
-        const rx = await service.getCharacteristic(UART_RX);
-        const tx = await service.getCharacteristic(UART_TX);
-        const reply = new Promise((resolve, reject) => {
-          tx.addEventListener("characteristicvaluechanged", (event) => {
-            resolve(new TextDecoder().decode(event.target.value).trim());
-          }, { once: true });
-          timer = setTimeout(() => reject(new Error("No reply from " + device.name)), 3000);
-        });
-        reply.catch(() => {});        // handled by the await below
-        setDevice("busy", "Waiting for the reply…");
         await tx.startNotifications();
         sent = typeof line === "function" ? line() : line;
         await rx.writeValue(new TextEncoder().encode(sent + "\n"));
@@ -488,36 +513,58 @@
         return text;
       } finally {
         clearTimeout(timer);
+        tx.removeEventListener("characteristicvaluechanged", onValue);
+      }
+    }
+
+    // Connect (choosing the tag on first use), send one command line, return the reply.
+    async function command(line) {
+      await chooseDevice();
+      setDevice("busy", "Connecting…");
+      const server = await device.gatt.connect();
+      try {
+        setDevice("busy", "Waiting for the reply…");
+        return await ask(server, line);
+      } finally {
         device.gatt.disconnect();
       }
     }
 
-    async function run(button, line, action) {
+    // Run one task with every button disabled; errors end up in the result card.
+    async function guarded(button, label, task) {
       if (busy) return;
       busy = true;
       document.querySelectorAll(".act").forEach((b) => { b.disabled = true; });
       button.classList.add("working");
       sent = "";
       try {
-        const reply = await command(line);
-        action(reply);
-        setDevice("ok", "Last reply at " + hms(new Date()));
+        await task();
       } catch (error) {
         const cancelled = error.name === "NotFoundError" && /cancel/i.test(error.message);
         if (error.name === "NotFoundError") device = null;   // chooser cancelled, or not an eCal
         if (cancelled) {
           setDevice("", "No tag picked. Try again when the tag is near.");
         } else {
-          setDevice("bad", "Couldn't talk to the tag");
-          log(sent || (typeof line === "function" ? "T" : line), error.message, false);
+          setDevice("bad", error.shown ? "Not updated" : "Couldn't talk to the tag");
+          log(sent || label, error.message, false);
+          if (error.shown) return;                            // the task drew its own result
           showError(error);
         }
       } finally {
         busy = false;
         document.querySelectorAll(".act").forEach((b) => { b.disabled = !navigator.bluetooth; });
+        $("#fw-start").disabled = !navigator.bluetooth || !firmware;
         button.classList.remove("working");
         $("#forget").hidden = !device;
       }
+    }
+
+    function run(button, line, action) {
+      return guarded(button, typeof line === "function" ? "T" : line, async () => {
+        const reply = await command(line);
+        action(reply);
+        setDevice("ok", "Last reply at " + hms(new Date()));
+      });
     }
 
     // ---------- result card ----------
@@ -737,6 +784,241 @@
       });
     }
 
+    // ---------- firmware update ----------
+    // Telink legacy OTA (tc_ble_single_sdk ota.h, client as in vendor/ble_master_kma_dongle/blm_ota.c):
+    //   start   01 FF
+    //   data    <index u16 LE> <16 bytes of the image> <crc16 of the 18 bytes before, LE>
+    //   end     02 FF <last index u16 LE> <~last index u16 LE>
+    // The tag notifies 06 FF <result> on a failure, or on success just before it reboots.
+    const OTA_MAX_BYTES = 124 * 1024;      // SDK default: images up to 124 KB, the other half at 0x20000
+    const OTA_SYNC_EVERY = 32;             // a write with response every 32 packets paces the browser
+    const OTA_RESULTS = [
+      "success", "a packet went missing or came twice", "an invalid packet", "a packet's CRC was wrong",
+      "writing the flash failed", "the last packets didn't arrive", "commands came in the wrong order",
+      "the image's CRC check failed", "the version was older", "a wrong packet length",
+      "the file isn't a Telink image", "the image size is wrong", "packets stopped coming (timeout)",
+      "the whole update took too long", "the connection dropped", "this chip can't do that update",
+      "an internal error"
+    ];
+    let firmware = null;                   // { bytes, board, built, name }
+
+    // CRC-16/MODBUS: the SDK's crc16() (init 0xFFFF, reflected polynomial 0xA001).
+    function crc16(bytes, len) {
+      let crc = 0xffff;
+      for (let i = 0; i < len; i++) {
+        let d = bytes[i];
+        for (let b = 0; b < 8; b++) {
+          crc = (crc >>> 1) ^ (((crc ^ d) & 1) ? 0xa001 : 0);
+          d >>= 1;
+        }
+      }
+      return crc;
+    }
+
+    // Checks a .bin and reads the "eCalFW:<board>:<date> <time>" marker (src/fw_id.c).
+    function parseFirmware(buffer, name) {
+      const bytes = new Uint8Array(buffer);
+      const text = new TextDecoder("latin1").decode(bytes);
+      if (bytes.length < 64 || text.slice(8, 12) !== "KNLT") {
+        throw new Error("This isn't a Telink firmware image. Choose eCal.bin from the build folder.");
+      }
+      const size = new DataView(buffer).getUint32(0x18, true);
+      if (size !== bytes.length) {
+        throw new Error("The size inside the file (" + size + " bytes) doesn't match the file ("
+          + bytes.length + " bytes). Use eCal.bin as the build made it, not a flash dump.");
+      }
+      if (size > OTA_MAX_BYTES) {
+        throw new Error("The image is " + (size / 1024).toFixed(1) + " KB; updates take at most 124 KB.");
+      }
+      const at = text.indexOf("eCalFW:");
+      if (at < 0) {
+        throw new Error("This image has no eCal firmware marker, so its board can't be checked. "
+          + "Build it from this project (any build after the firmware update feature).");
+      }
+      const id = text.slice(at + 7, text.indexOf("\0", at));
+      const colon = id.indexOf(":");
+      return { bytes, name, board: id.slice(0, colon), built: id.slice(colon + 1) };
+    }
+
+    // "Dec 23 2026 16:32:18" -> "Dec 23, 16:32"
+    const builtShort = (b) => { const m = /^(\w{3}) +(\d+) \d{4} (\d\d:\d\d)/.exec(b); return m ? m[1] + " " + m[2] + ", " + m[3] : b; };
+    // Tag's "blozi_75 1223 1632" -> { board, built: "Dec 23, 16:32" }
+    function parseId(reply) {
+      const m = /^(\S+) (\d\d)(\d\d) (\d\d)(\d\d)$/.exec(reply);
+      if (!m) return null;
+      const month = MONTHS.slice((+m[2] - 1) * 3, +m[2] * 3) || m[2];
+      return { board: m[1], built: month + " " + +m[3] + ", " + m[4] + ":" + m[5] };
+    }
+
+    function showFileInfo(kind, text) {
+      const info = $("#fw-info");
+      info.hidden = false;
+      info.replaceChildren(badge(kind, ""), h("span", {}, text));
+    }
+
+    async function chooseFile() {
+      const file = $("#fw-file").files[0];
+      firmware = null;
+      $("#fw-start").disabled = true;
+      if (!file) { $("#fw-info").hidden = true; return; }
+      try {
+        firmware = parseFirmware(await file.arrayBuffer(), file.name);
+        showFileInfo("good", "For " + firmware.board + ", built " + builtShort(firmware.built) + " · "
+          + (firmware.bytes.length / 1024).toFixed(1) + " KB");
+        $("#fw-start").disabled = busy || !navigator.bluetooth;
+      } catch (error) {
+        showFileInfo("bad", error.message);
+      }
+    }
+
+    // Progress in the result card, redrawn in place.
+    function showProgress() {
+      const fill = h("i", { style: "width:0%" });
+      const meter = h("div", { class: "meter", role: "progressbar", "aria-label": "Firmware sent",
+                               "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": "0" }, fill);
+      const left = h("span", {}, "Starting…"), right = h("span", {}, "");
+      showResult("info", "Updating", "Sending firmware to " + device.name,
+        h("div", {}, meter, h("div", { class: "progress-text" }, left, right)),
+        h("p", { class: "muted" }, "Keep this page open and the tag close. If it stops halfway, "
+          + "the tag simply keeps its old firmware and you can try again."));
+      $("#result").setAttribute("aria-live", "off");          // no announcement per percent
+      $("#result").scrollIntoView({ block: "nearest", behavior: "smooth" });
+      return (done, total, started) => {
+        const pct = Math.floor(done / total * 100);
+        fill.style.width = pct + "%";
+        meter.setAttribute("aria-valuenow", String(pct));
+        left.textContent = pct + " % · " + (done * 16 / 1024).toFixed(0) + " of " + (total * 16 / 1024).toFixed(0) + " KB";
+        const secs = (performance.now() - started) / 1000;
+        right.textContent = done > 64 ? "about " + duration(Math.max(1, Math.round(secs / done * (total - done)))) + " left" : "";
+      };
+    }
+
+    // retry: a transfer problem, worth another go (not a wrong file or an old tag).
+    function otaFailed(message, retry) {
+      const error = new Error(message);
+      error.shown = true;
+      showResult("bad", "Not updated", message,
+        h("ul", { class: "tips" },
+          h("li", {}, device.name + " still runs its old firmware."),
+          retry && h("li", {}, "Bring the tag closer and try again. Other Bluetooth traffic on this computer slows it down too.")));
+      return error;
+    }
+
+    async function updateFirmware(fw) {
+      await chooseDevice();
+      setDevice("busy", "Connecting…");
+      const server = await device.gatt.connect();
+      let result = null, dropped = false, onResult;
+      const onDrop = () => { dropped = true; if (onResult) onResult(); };
+      device.addEventListener("gattserverdisconnected", onDrop);
+      try {
+        // 1. Same board?
+        setDevice("busy", "Checking the tag's firmware…");
+        let tag;
+        try {
+          tag = parseId(await ask(server, "I"));
+        } catch (error) {
+          tag = null;
+        }
+        if (!tag) {
+          throw otaFailed(device.name + " didn't say which firmware it runs. Its firmware is older than "
+            + "this feature: flash it once with the programmer, then updates work from here.");
+        }
+        if (tag.board !== fw.board) {
+          throw otaFailed("This file is for " + fw.board + ", but " + device.name + " is a " + tag.board + " tag.");
+        }
+        let ota;
+        try {
+          ota = await (await server.getPrimaryService(OTA_SERVICE)).getCharacteristic(OTA_DATA);
+        } catch (error) {
+          throw otaFailed(device.name + " has no firmware update service. Flash it once with the programmer.");
+        }
+
+        // 2. Send.
+        ota.addEventListener("characteristicvaluechanged", (event) => {
+          const v = event.target.value;
+          if (v.byteLength >= 3 && v.getUint16(0, true) === 0xff06) {
+            result = v.getUint8(2);
+            if (onResult) onResult();
+          }
+        });
+        await ota.startNotifications();
+        setDevice("busy", "Sending firmware…");
+        const progress = showProgress();
+        const total = Math.ceil(fw.bytes.length / 16);
+        const started = performance.now();
+        sent = "OTA " + fw.name;
+        await ota.writeValueWithoutResponse(Uint8Array.of(0x01, 0xff));
+        await new Promise((r) => setTimeout(r, 100));
+        let i = 0;
+        const stopped = () => otaFailed(dropped
+          ? "The connection dropped at " + Math.floor(i / total * 100) + " %."
+          : "The tag turned the update down: " + (OTA_RESULTS[result] || "error " + result) + ".", true);
+        try {
+          for (; i < total; i++) {
+            if (result !== null || dropped) break;
+            const pkt = new Uint8Array(20).fill(0xff);          // the last block is padded with FF
+            pkt[0] = i & 0xff;
+            pkt[1] = i >> 8;
+            pkt.set(fw.bytes.subarray(i * 16, i * 16 + 16), 2);
+            const crc = crc16(pkt, 18);
+            pkt[18] = crc & 0xff;
+            pkt[19] = crc >> 8;
+            if ((i + 1) % OTA_SYNC_EVERY === 0) await ota.writeValueWithResponse(pkt);
+            else await ota.writeValueWithoutResponse(pkt);
+            if (i % 16 === 15) progress(i + 1, total, started);
+          }
+        } catch (error) {
+          if (!dropped && result === null) throw otaFailed("Sending stopped at " + Math.floor(i / total * 100)
+            + " %: " + error.message, true);
+        }
+        if (result !== null || dropped) throw stopped();
+
+        // 3. End: the tag checks the image's CRC, notifies the result and on success reboots.
+        progress(total, total, started);
+        const last = total - 1;
+        await ota.writeValueWithoutResponse(Uint8Array.of(0x02, 0xff, last & 0xff, last >> 8,
+          ~last & 0xff, (~last >> 8) & 0xff));
+        setDevice("busy", "The tag is checking the firmware…");
+        await new Promise((resolve) => {
+          onResult = resolve;
+          if (result !== null || dropped) resolve();
+          setTimeout(resolve, 15000);
+        });
+        const secs = Math.round((performance.now() - started) / 1000);
+
+        // 4. Outcome.
+        if (result !== null && result !== 0) {
+          throw otaFailed("The tag turned the update down: " + (OTA_RESULTS[result] || "error " + result) + ".", true);
+        }
+        if (result === null && !dropped) {
+          throw otaFailed("The tag didn't confirm the update within 15 s.", true);
+        }
+        log(sent, "OK in " + duration(secs), true);
+        showResult("good", "Updated", device.name + " is restarting with the new firmware",
+          h("div", { class: "stats" }, stat("Board", fw.board), stat("Built", builtShort(fw.built)),
+            stat("Took", duration(secs))),
+          h("p", { class: "muted" }, "It repaints the calendar first, which takes about 30 s. Its clock starts over "
+            + "after the restart, so press Sync time once it answers again. Show tag's firmware confirms the build."));
+        setDevice("ok", "Updated at " + hms(new Date()));
+      } finally {
+        $("#result").setAttribute("aria-live", "polite");
+        device.removeEventListener("gattserverdisconnected", onDrop);
+        if (device.gatt.connected) device.gatt.disconnect();
+      }
+    }
+
+    function onFirmware(reply) {
+      const id = parseId(reply);
+      if (!id) {
+        showResult("warn", "Unknown reply", device.name + " replied", raw(reply));
+        return;
+      }
+      showResult("info", "Firmware", device.name + " runs the " + id.board + " firmware",
+        h("div", { class: "stats" }, stat("Board", id.board), stat("Built", id.built)),
+        raw(reply));
+    }
+
     // ---------- wiring ----------
     $("#sync").onclick = (e) => run(e.currentTarget, () => "T" + localEpochSeconds(), onSync);
     $("#read").onclick = (e) => run(e.currentTarget, "?", onRead);
@@ -753,6 +1035,11 @@
       run(e.currentTarget, "W" + $("#tune-temp").value + (pll !== "" ? "," + pll : ""), onTune);
     };
     $("#tune-read").onclick = (e) => { lastTuneWasApply = false; run(e.currentTarget, "W", onTune); };
+    $("#fw-file").onchange = chooseFile;
+    $("#fw-start").onclick = (e) => {
+      if (firmware) guarded(e.currentTarget, "OTA", () => updateFirmware(firmware));
+    };
+    $("#fw-read").onclick = (e) => run(e.currentTarget, "I", onFirmware);
     $("#forget").onclick = () => {
       device = null;
       setDevice("", "You'll pick a tag on your next action.");
