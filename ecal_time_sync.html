@@ -1009,17 +1009,64 @@
           throw otaFailed("The tag didn't confirm the update within 15 s.", true);
         }
         log(sent, "OK in " + duration(secs), true);
-        showResult("good", "Updated", device.name + " is restarting with the new firmware",
-          h("div", { class: "stats" }, stat("Board", fw.board), stat("Built", builtShort(fw.built)),
-            stat("Took", duration(secs))),
-          h("p", { class: "muted" }, "It repaints the calendar first, which takes about 30 s. Its clock starts over "
-            + "after the restart, so press Sync time once it answers again. Show tag's firmware confirms the build."));
-        setDevice("ok", "Updated at " + hms(new Date()));
+        return secs;
       } finally {
         $("#result").setAttribute("aria-live", "polite");
         device.removeEventListener("gattserverdisconnected", onDrop);
         if (device.gatt.connected) device.gatt.disconnect();
       }
+    }
+
+    // After an update the tag restarts: it erases the old image, paints the QR
+    // setup screen (up to about 30 s, without advertising) and then advertises
+    // again. Its clock started over, so the page sets the time as soon as it answers.
+    const RESTART_WAIT_MS = 15000;          // don't knock before it can answer
+    const RESTART_GIVE_UP_MS = 120000;      // from the end of the update
+    const CONNECT_TRY_MS = 10000;           // one connection attempt
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+    async function syncAfterRestart(fw, secs) {
+      const started = Date.now();
+      const note = h("p", { class: "muted" },
+        "It restarts and shows its QR screen, which takes up to 30 s. The time is set as soon as it answers.");
+      const facts = h("div", { class: "stats" }, stat("Board", fw.board), stat("Built", builtShort(fw.built)),
+        stat("Update took", duration(secs)));
+      showResult("good", "Updated", device.name + " is restarting with the new firmware", facts, note);
+      setDevice("busy", "Waiting for " + device.name + " to restart…");
+      await sleep(RESTART_WAIT_MS);
+
+      for (let attempt = 1; Date.now() - started < RESTART_GIVE_UP_MS; attempt++) {
+        let timer;
+        try {
+          const reply = await Promise.race([
+            command(() => "T" + localEpochSeconds()),
+            new Promise((_, reject) => {
+              timer = setTimeout(() => reject(new Error("not answering yet")), CONNECT_TRY_MS);
+            })
+          ]);
+          const t = parseDeviceTime(reply);
+          if (!t) throw new Error("unexpected reply " + reply);
+          showResult("good", "Updated, time set", device.name + " runs the new firmware and this computer's time",
+            h("div", { class: "hero" }, hms(t),
+              h("small", {}, t.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }))),
+            facts,
+            h("p", { class: "muted" }, "The calendar replaces the QR screen once the tag disconnects, in about 30 s."),
+            raw(reply));
+          setDevice("ok", "Updated and synced at " + hms(new Date()));
+          return;
+        } catch (error) {
+          if (device.gatt.connected || error.message === "not answering yet") device.gatt.disconnect();
+          note.textContent = "Still restarting (try " + attempt + "). The time is set as soon as it answers.";
+          setDevice("busy", "Waiting for " + device.name + " to restart…");
+          await sleep(3000);
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      note.textContent = device.name + " hasn't answered for two minutes. Once it shows the QR screen, "
+        + "press Sync time.";
+      setDevice("bad", "Updated, time not set");
+      log("T (after update)", "no answer", false);
     }
 
     function onFirmware(reply) {
@@ -1051,7 +1098,9 @@
     $("#tune-read").onclick = (e) => { lastTuneWasApply = false; run(e.currentTarget, "W", onTune); };
     $("#fw-file").onchange = chooseFile;
     $("#fw-start").onclick = (e) => {
-      if (firmware) guarded(e.currentTarget, "OTA", () => updateFirmware(firmware));
+      if (!firmware) return;
+      const fw = firmware;
+      guarded(e.currentTarget, "OTA", async () => syncAfterRestart(fw, await updateFirmware(fw)));
     };
     $("#fw-read").onclick = (e) => run(e.currentTarget, "I", onFirmware);
     $("#forget").onclick = () => {
