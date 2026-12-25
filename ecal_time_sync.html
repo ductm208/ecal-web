@@ -259,6 +259,9 @@
     details.log .none { color: var(--ink-2); border: 0; }
 
     .notice { border-left: 4px solid var(--bad); }
+    .notice.ios { border-left-color: var(--accent); }
+    .notice-actions { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; margin-top: 0.9rem; }
+    a.secondary { display: inline-block; text-decoration: none; }
     footer { margin-top: 1.5rem; font-size: 0.8rem; color: var(--ink-2); text-align: center; }
 
     @keyframes pulse { 50% { opacity: 0.35; } }
@@ -290,6 +293,17 @@
       <h2>This browser can't use Bluetooth</h2>
       <p class="muted" style="margin-top:0.4rem">Open this page in Chrome or Edge on a computer or an Android phone.
         Safari and iPhone browsers don't support Web Bluetooth.</p>
+    </section>
+
+    <section id="ios-bluefy" class="card notice ios" hidden>
+      <h2>On iPhone and iPad, use Bluefy</h2>
+      <p class="muted" style="margin-top:0.4rem">Safari and the other iPhone browsers can't use Bluetooth.
+        The free <strong>Bluefy</strong> browser can: install it, then open this page in Bluefy.</p>
+      <div class="notice-actions">
+        <a class="secondary" href="https://apps.apple.com/app/bluefy-web-ble-browser/id1492822055"
+           target="_blank" rel="noopener">Get Bluefy</a>
+        <button id="copy-link" class="link" type="button">Copy page link</button>
+      </div>
     </section>
 
     <section class="card device" aria-live="polite">
@@ -1046,8 +1060,20 @@
     };
     window.addEventListener("resize", fitLabels);
 
+    // iPadOS reports itself as a Mac; a touch screen gives it away.
+    const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent)
+      || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    $("#copy-link").onclick = async (e) => {
+      try {
+        await navigator.clipboard.writeText(location.href);
+        e.currentTarget.textContent = "Link copied";
+      } catch (error) {
+        prompt("Copy this link, then paste it into Bluefy:", location.href);
+      }
+    };
+
     if (!navigator.bluetooth) {
-      $("#no-bluetooth").hidden = false;
+      $(isIOS ? "#ios-bluefy" : "#no-bluetooth").hidden = false;
       document.querySelectorAll(".act").forEach((b) => { b.disabled = true; });
     }
     tick();
