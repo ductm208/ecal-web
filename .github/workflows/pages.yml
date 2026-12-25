@@ -1,0 +1,45 @@
+# Publishes the page to GitHub Pages: https://<user>.github.io/ecal-web/
+# Web Bluetooth needs HTTPS, which Pages provides.
+# One-time setup: repo Settings -> Pages -> Source: "GitHub Actions".
+name: Web page
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# One deployment at a time; a newer push replaces a queued one.
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Assemble site
+        run: |
+          mkdir -p _site
+          cp *.html _site/
+          # The site's root opens the page; the old file name keeps working too.
+          cp ecal_time_sync.html _site/index.html
+          touch _site/.nojekyll
+
+      - uses: actions/configure-pages@v6
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+
+      - id: deployment
+        uses: actions/deploy-pages@v5
